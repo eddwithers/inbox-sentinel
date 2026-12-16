@@ -16,6 +16,7 @@ provides_tools:
   - inbox_sentinel_status
   - inbox_sentinel_test
   - inbox_sentinel_feedback
+  - inbox_sentinel_recent
 
 provides_hooks:
   - on_session_start
@@ -273,6 +274,22 @@ config_schema:
       account drop invariant and the account tag on multi-account alerts.
       Account connections themselves are host core; off or failing =
       behaviour-identical host fallbacks
+  module_quietledger_enabled:
+    type: bool
+    default: true
+    description: >-
+      IS-QuietLedger module — records gate-evaluated mail (quiet confirmations,
+      delivered alerts, scam warnings) into a bounded rolling ledger in
+      profile-scoped state for read-only lookup via inbox_sentinel_recent.
+      Hard IS-NoiseFilter drops stay out; never stores raw bodies or OTP codes
+  quietledger_max_entries:
+    type: int
+    default: 100
+    description: IS-QuietLedger maximum retained entries in the rolling ring buffer (1-200)
+  quietledger_ttl_hours:
+    type: int
+    default: 48
+    description: IS-QuietLedger retention window in hours before entries expire (1-168)
   storm_window_minutes:
     type: int
     default: 30

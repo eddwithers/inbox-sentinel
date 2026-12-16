@@ -54,6 +54,7 @@ def test_register_wires_tools_hooks_and_unload(plugin, ctx):
         "inbox_sentinel_status",
         "inbox_sentinel_test",
         "inbox_sentinel_feedback",
+        "inbox_sentinel_recent",
     }
     assert set(ctx.aux_tasks) == {plugin.GATE_TASK, plugin.DRAFT_TASK}
     assert ctx.aux_tasks[plugin.GATE_TASK]["display_name"] == "Inbox Sentinel gate"
@@ -844,7 +845,8 @@ def test_status_reports_counts(plugin, ctx, monkeypatch):
         "modules": {
             "alertshaper": True, "attachmentguard": True, "drafter": True,
             "inboxswitch": True, "linkguard": True, "noisefilter": True,
-            "scamshield": True, "senderlearning": True, "stormshield": True,
+            "quietledger": True, "scamshield": True, "senderlearning": True,
+            "stormshield": True,
         },
         "accounts": [],
         "running": False,
@@ -862,6 +864,7 @@ def test_status_reports_counts(plugin, ctx, monkeypatch):
         "learned_noise_senders": 2,
         "learned_important_senders": 1,
         "learned_gate_notes": 3,
+        "quietledger_entries": 0,
         "last_error": None,
     }
 

@@ -61,6 +61,13 @@ def test_real_plugin_discovery_and_tool_invocation(tmp_path, monkeypatch):
         status = status_payload.get("result", status_payload) if isinstance(status_payload, dict) else status_payload
         assert status["learned_important_senders"] == 1
         assert status["learned_gate_notes"] == 1
+
+        recent_raw = registry.dispatch("inbox_sentinel_recent", {"disposition": "quiet", "limit": 5}, scope=manager.scope_key)
+        assert isinstance(recent_raw, str)
+        recent_payload = json.loads(recent_raw)
+        recent = recent_payload.get("result", recent_payload) if isinstance(recent_payload, dict) else recent_payload
+        assert recent["ok"] is True
+        assert recent["entries"] == []
     finally:
         manager.unload()
         host = getattr(manager, "_plugin_host_instance", None)

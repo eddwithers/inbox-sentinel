@@ -191,6 +191,9 @@ labels, archives or deletes your mail.
 | `module_stormshield_enabled` | `true` | IS-StormShield module — identical-repeat storm suppression |
 | `module_drafter_enabled` | `true` | IS-Drafter module — post_gate draft policy through the host's budgeted model seam |
 | `module_alertshaper_enabled` | `true` | IS-AlertShaper module — EMAIL ALERT shaping, byte-identical to the host fallback |
+| `module_quietledger_enabled` | `true` | IS-QuietLedger module — rolling log of gate-evaluated mail for `inbox_sentinel_recent` |
+| `quietledger_max_entries` | `100` | IS-QuietLedger ring-buffer cap (1–200 entries) |
+| `quietledger_ttl_hours` | `48` | IS-QuietLedger retention window in hours (1–168) |
 | `storm_window_minutes` | `30` | IS-StormShield window for counting identical repeats |
 | `storm_threshold` | `3` | Identical arrivals within the window before repeats suppress |
 | `quiet_labels` | promotions, social | Gmail labels skipped before any model call (ignored for IMAP) |
@@ -395,6 +398,23 @@ through the host's `safe_text` helper. The POSSIBLE SCAM warning path stays
 host-owned: security shaping never depends on a module being enabled or
 healthy. Toggle: `module_alertshaper_enabled`. Off or failing → host shaping
 applies, behaviour-identical.
+
+### IS-QuietLedger
+
+Records a bounded, read-only rolling ledger of mail that passed `IS-NoiseFilter`
+and reached the pre-gate or importance gate, tagged by disposition (`quiet`,
+`alerted`, `scam_flagged`). Promotional and social mail dropped locally by
+`IS-NoiseFilter` stays out so spam never crowds out routine confirmations
+(parcel deliveries, payment receipts, letter confirmations).
+
+Each entry stores compact metadata and a 1-line summary only (`ts`,
+`account_id`, `msg_id`, `from`, `subject`, `disposition`, `reason`) in
+profile-scoped `ctx.state` — never raw email bodies, attachments, or drafts —
+and redacts known secret prefixes and OTP/verification codes before saving.
+Default retention: last 100 entries or 48 hours (`quietledger_max_entries`,
+`quietledger_ttl_hours`). Query on demand with the read-only
+`inbox_sentinel_recent` tool (`limit`, `since_hours`, `disposition`,
+`account_id`). Toggle: `module_quietledger_enabled`.
 
 ### Runtime verification
 

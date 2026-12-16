@@ -292,6 +292,23 @@ def register(ctx):
         handler=lambda args: json.dumps(_feedback(ctx, args)),
         description="Teach the watcher: mark a sender as always-noise (free local filter), always-important (allowlist + gate note), or clear a learned rule.",
     )
+    ctx.register_tool(
+        name="inbox_sentinel_recent",
+        toolset="inbox_sentinel",
+        schema={
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer", "description": "Maximum entries to return, newest first (1-100, default 20)"},
+                "since_hours": {"type": "number", "description": "Only return entries from the last N hours (0-168)"},
+                "disposition": {"type": "string", "enum": ["all", "quiet", "alerted", "scam_flagged"],
+                                "description": "Filter by disposition (default all)"},
+                "account_id": {"type": "string", "description": "Optional account id filter (multi-account mode)"},
+            },
+            "required": [],
+        },
+        handler=lambda args: json.dumps(_recent(ctx, args)),
+        description="Read-only rolling log of recent gate-evaluated emails (quiet confirmations, delivered alerts, scam warnings). Metadata and 1-line summary only; never raw bodies or OTP codes.",
+    )
     ctx.register_auxiliary_task(
         GATE_TASK,
         display_name="Inbox Sentinel gate",
@@ -978,6 +995,24 @@ async def _process(ctx, mid, account=None):
     )
 
 
+async def _record_ledger(ctx, message_view, *, mid_prefix, mid, disposition, reason):
+    """Run the observation-only ``record`` stage with bounded metadata only
+    (never raw body, attachments, links, or drafts)."""
+    view = {
+        "sender": message_view.get("sender", ""),
+        "subject": message_view.get("subject", ""),
+        "mid": mid,
+        "mid_prefix": mid_prefix,
+        "disposition": disposition,
+        "disposition_reason": reason,
+        "flags": {},
+    }
+    if "account_id" in message_view:
+        view["account_id"] = message_view["account_id"]
+        view["account_label"] = message_view.get("account_label", "")
+    await _run_stage(ctx, "record", view)
+
+
 async def _run_pipeline(ctx, *, mid_prefix, mid, sender, subject, recipient,
                         reply_to, label_ids, fetch_body, account=None):
     """Provider-agnostic alert pipeline.
@@ -1052,15 +1087,28 @@ async def _run_pipeline(ctx, *, mid_prefix, mid, sender, subject, recipient,
             scam_text = _insert_account_tag(scam_text, _safe_text(account["label"], 60))
         await _deliver(ctx, scam_text, account=account)
         _bump_alerts_sent(ctx, account=account)
+        signal_summary = "; ".join(
+            f"{brand}: {', '.join(hits)}" for brand, hits in force_groups if hits
+        )
+        scam_reason = (f"{signal_summary} — {summary}"
+                       if (signal_summary and summary) else (signal_summary or summary or "scam signals detected"))
+        await _record_ledger(ctx, message_view, mid_prefix=mid_prefix, mid=mid,
+                             disposition="scam_flagged", reason=scam_reason)
         logger.info("scam alert delivery completed")
         return
     dropped = next((o for o in pre_gate_outcomes if o.get("drop")), None)
     if dropped:
-        logger.info(str(dropped.get("reason", "dropped (module)"))[:120])
+        reason = str(dropped.get("reason", "dropped (module)"))[:120]
+        await _record_ledger(ctx, message_view, mid_prefix=mid_prefix, mid=mid,
+                             disposition="quiet", reason=reason)
+        logger.info(reason)
         return
     gate = await _gate_call(ctx, gate_input, account=account)
     parsed = _validated_gate(gate)
     if parsed is None:
+        await _record_ledger(ctx, message_view, mid_prefix=mid_prefix, mid=mid,
+                             disposition="quiet",
+                             reason="gate output unparseable — treated as noise")
         logger.warning("gate returned unparseable output for %s — treating as noise", mid)
         return
     verdict = parsed["verdict"]
@@ -1071,6 +1119,8 @@ async def _run_pipeline(ctx, *, mid_prefix, mid, sender, subject, recipient,
         logger.info("gate overruled by exact sender preference (not authenticated identity)")
         verdict = "IMPORTANT"
     if verdict == "NOISE":
+        await _record_ledger(ctx, message_view, mid_prefix=mid_prefix, mid=mid,
+                             disposition="quiet", reason=summary or "classified as noise")
         logger.info("noise (gate)")
         return
 
@@ -1111,6 +1161,8 @@ async def _run_pipeline(ctx, *, mid_prefix, mid, sender, subject, recipient,
         alert = _insert_account_tag(alert, tag)
     await _deliver(ctx, alert, account=account)
     _bump_alerts_sent(ctx, account=account)
+    await _record_ledger(ctx, message_view, mid_prefix=mid_prefix, mid=mid,
+                         disposition="alerted", reason=summary)
     logger.info("alert delivery completed")
 
 
@@ -1581,7 +1633,105 @@ def _status(ctx):
         "learned_noise_senders": len(state.get("learned_blocked_senders", {})),
         "learned_important_senders": len(state.get("learned_vip_senders", {})),
         "learned_gate_notes": len(state.get("learned_gate_notes", [])),
+        "quietledger_entries": len(_ledger_retained(ctx)),
         "last_error": config_error or state.get("last_error"),
+    }
+
+
+def _clamp_int(value, default, lo, hi):
+    if isinstance(value, bool):
+        return default
+    try:
+        num = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(lo, min(hi, num))
+
+
+def _ledger_retained(ctx, *, now=None):
+    """Read-only view of valid, non-expired IS-QuietLedger entries."""
+    now = time.time() if now is None else float(now)
+    max_entries = _clamp_int(_cfg(ctx, "quietledger_max_entries", 100), 100, 1, 200)
+    ttl_hours = _clamp_int(_cfg(ctx, "quietledger_ttl_hours", 48), 48, 1, 168)
+    raw = ctx.state.get("module_quietledger_entries", [])
+    mod = _modules().get("quietledger")
+    if mod is not None and callable(getattr(mod, "prune_entries", None)):
+        return mod.prune_entries(raw, now=now, ttl_hours=ttl_hours,
+                                 max_entries=max_entries)
+    if not isinstance(raw, list):
+        return []
+    cutoff = now - ttl_hours * 3600
+    valid = [e for e in raw if isinstance(e, dict)
+             and isinstance(e.get("ts"), (int, float))
+             and not isinstance(e.get("ts"), bool)
+             and e["ts"] >= cutoff
+             and e.get("disposition") in ("quiet", "alerted", "scam_flagged")]
+    valid.sort(key=lambda e: float(e["ts"]))
+    return valid[-max_entries:]
+
+
+def _recent(ctx, args):
+    """Read-only query over IS-QuietLedger entries in profile-scoped ctx.state."""
+    args = args if isinstance(args, dict) else {}
+    limit = _clamp_int(args.get("limit", 20), 20, 1, 100)
+    disposition = str(args.get("disposition", "all") or "all").strip().lower()
+    if disposition not in ("all", "quiet", "alerted", "scam_flagged"):
+        return {"ok": False,
+                "error": "disposition must be one of: all, quiet, alerted, scam_flagged"}
+    since_hours = args.get("since_hours")
+    since_cutoff = None
+    now = time.time()
+    if since_hours is not None and since_hours != "":
+        if isinstance(since_hours, bool):
+            return {"ok": False, "error": "since_hours must be a finite non-negative number"}
+        try:
+            hours = float(since_hours)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "since_hours must be a finite non-negative number"}
+        import math as _math
+        if not _math.isfinite(hours) or hours < 0:
+            return {"ok": False, "error": "since_hours must be a finite non-negative number"}
+        hours = min(168.0, hours)
+        since_cutoff = now - hours * 3600.0
+    account_filter = args.get("account_id")
+    account_id = str(account_filter).strip() if isinstance(account_filter, str) and account_filter.strip() else None
+
+    ttl_hours = _clamp_int(_cfg(ctx, "quietledger_ttl_hours", 48), 48, 1, 168)
+    max_entries = _clamp_int(_cfg(ctx, "quietledger_max_entries", 100), 100, 1, 200)
+    retained = _ledger_retained(ctx, now=now)
+    filtered = []
+    for entry in reversed(retained):
+        if disposition != "all" and entry.get("disposition") != disposition:
+            continue
+        if since_cutoff is not None and float(entry.get("ts", 0)) < since_cutoff:
+            continue
+        if account_id is not None and entry.get("account_id") != account_id:
+            continue
+        row = {
+            "ts": int(entry["ts"]),
+            "account_id": str(entry.get("account_id", "default")),
+            "msg_id": str(entry.get("msg_id", "")),
+            "from": str(entry.get("from", "")),
+            "subject": str(entry.get("subject", "")),
+            "disposition": str(entry["disposition"]),
+            "reason": str(entry.get("reason", "")),
+        }
+        if entry.get("account_label"):
+            row["account_label"] = str(entry["account_label"])
+        filtered.append(row)
+        if len(filtered) >= limit:
+            break
+    mod = _modules().get("quietledger")
+    enabled = bool(mod is not None and _module_enabled(ctx, "quietledger", mod)
+                   and _module_scopes_ok(mod))
+    return {
+        "ok": True,
+        "enabled": enabled,
+        "count": len(filtered),
+        "total_retained": len(retained),
+        "ttl_hours": ttl_hours,
+        "max_entries": max_entries,
+        "entries": filtered,
     }
 
 
