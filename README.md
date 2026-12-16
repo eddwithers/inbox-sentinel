@@ -256,7 +256,7 @@ priority. This release does not provide scheduling fairness.
 | `mode` | Effective modules |
 | --- | --- |
 | `custom` (default) | Individual module toggles; preserves existing behaviour |
-| `watcher` | ScamShield, NoiseFilter, SenderLearning, Drafter, AlertShaper, InboxSwitch; the other three guards off |
+| `watcher` | ScamShield, NoiseFilter, SenderLearning, Drafter, AlertShaper, InboxSwitch, QuietLedger; the other three guards off |
 | `desk_pa` | All shipped read-only modules on |
 
 Presets override toggles; use `custom` to fine-tune. **`desk_pa` is a read-only
@@ -410,11 +410,13 @@ and reached the pre-gate or importance gate, tagged by disposition (`quiet`,
 Each entry stores compact metadata and a 1-line summary only (`ts`,
 `account_id`, `msg_id`, `from`, `subject`, `disposition`, `reason`) in
 profile-scoped `ctx.state` — never raw email bodies, attachments, or drafts —
-and redacts known secret prefixes and OTP/verification codes before saving.
-Default retention: last 100 entries or 48 hours (`quietledger_max_entries`,
-`quietledger_ttl_hours`). Query on demand with the read-only
-`inbox_sentinel_recent` tool (`limit`, `since_hours`, `disposition`,
-`account_id`). Toggle: `module_quietledger_enabled`.
+and heuristically redacts common secret prefixes, URL query tokens, and
+numeric/hyphenated/labelled OTP or verification codes before saving
+(best-effort defence-in-depth, not exhaustive). Default retention: last 100
+entries or 48 hours (`quietledger_max_entries`, `quietledger_ttl_hours`). Query
+on demand with the read-only `inbox_sentinel_recent` tool (`limit`,
+`since_hours`, `disposition`, `account_id`). Toggle:
+`module_quietledger_enabled`.
 
 ### Runtime verification
 
@@ -483,7 +485,11 @@ very educational failures:
   process inspection. The destination may store or sync summaries and drafts.
 - Cursor, deduplication, failure counters, draft counters and sender feedback
   live in Hermes's profile-scoped plugin state. Sender feedback itself contains
-  email addresses and optional user notes.
+  email addresses and optional user notes. When `IS-QuietLedger` is enabled
+  (default in `custom`, `watcher`, and `desk_pa`), profile-scoped `state.json`
+  also retains bounded recent sender, subject, message-ID, and 1-line summary
+  rows (default 100 entries / 48 hours, configurable or disabled via
+  `module_quietledger_enabled: false`) accessible to tools in that profile.
 - There is no automatic email sending, archival or deletion. Suggestions require
   human review. Read-only application behaviour is not a substitute for a
   provider-issued read-only IMAP credential where one is available.

@@ -8,13 +8,16 @@ without buzzing the user or injecting email into live sessions.
 
 Safety invariants:
 - Strictly read-only mailbox scope (``gmail.readonly``); never sends or mutates mail.
-- Never stores raw email bodies, attachments, links, drafts, or credentials.
-- Redacts known secret/token prefixes and OTP / verification codes from
-  subjects and 1-line summaries before persisting to profile-scoped ``ctx.state``.
+- Never stores raw email bodies, attachments, links, or drafts.
+- Heuristically redacts common secret/token prefixes, URL query tokens, and
+  numeric/hyphenated/labelled OTP or verification codes from subjects and
+  1-line summaries before persisting to profile-scoped ``ctx.state``
+  (best-effort defence-in-depth, not exhaustive).
 - Bounded ring buffer (default 100 entries, 48h TTL) with ``(account_id, msg_id)``
   deduplication and corrupt-state recovery.
-- Hard prefilter drops (IS-NoiseFilter promo/social) are not sent to this stage
-  so promotional spam never crowds out real confirmations.
+- Hard prefilter drops (IS-NoiseFilter promo/social, learned blocked senders)
+  and disabled accounts are not sent to this stage so promotional spam never
+  crowds out real confirmations.
 """
 
 import math
@@ -37,28 +40,47 @@ _SECRET_RE = re.compile(
     r"(?:-----BEGIN [A-Z0-9 ]+-----"
     r"|\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{8,}"
     r"|\bgithub_pat_[A-Za-z0-9_]{10,}"
+    r"|\bglpat-[A-Za-z0-9_-]{10,}"
+    r"|\bAKIA[0-9A-Z]{16}\b"
     r"|\bsk-[A-Za-z0-9_-]{10,}"
     r"|\bAIza[0-9A-Za-z_-]{10,}"
-    r"|\bxox[baprs]-[0-9A-Za-z-]{10,}"
+    r"|\bxox[baprsce]-[0-9A-Za-z-]{10,}"
+    r"|\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
     r"|\bBearer\s+[A-Za-z0-9._~+/=-]{12,})",
     re.IGNORECASE,
 )
 
+_QUERY_SECRET_RE = re.compile(
+    r"(?i)([?&](?:token|access_token|id_token|auth|key|api_key|code|secret|sig|signature)=)[^&\s#]+"
+)
+
 _OTP_LABELLED_RE = re.compile(
-    r"(?i)(\b(?:otp|passcode|verification(?:\s+code)?|security(?:\s+code)?"
+    r"(?i)(\b(?:otp|passcode|apple\s+id\s+code|confirmation(?:\s+code)?"
+    r"|verification(?:\s+code)?|security(?:\s+code)?"
     r"|one-time(?:\s+(?:code|password|pin))?|2fa(?:\s+code)?|login\s+code"
-    r"|sign-?in\s+code|auth(?:entication)?\s+code|pin|code)\b"
-    r"(?:\s*(?:is|are|:|#|-|–|—)\s*|\s+))"
-    r"\b\d{4,8}\b"
+    r"|sign-?in\s+code|auth(?:entication)?\s+code|temporary\s+password|pin|code)\b"
+    r"(?:\s+(?:is|are))?\s*[:#–—-]?\s+)"
+    r"(?:\d{3}[-\s]\d{3}|\d{4,8})\b"
+)
+
+_OTP_ALNUM_LABELLED_RE = re.compile(
+    r"(\b(?:[Oo][Tt][Pp]|[Pp]asscode|[Cc]onfirmation\s+[Cc]ode"
+    r"|[Vv]erification\s+[Cc]ode|[Ss]ecurity\s+[Cc]ode"
+    r"|[Oo]ne-[Tt]ime\s+[Cc]ode|2[Ff][Aa]\s+[Cc]ode|[Ll]ogin\s+[Cc]ode"
+    r"|[Ss]ign-?[Ii]n\s+[Cc]ode|[Tt]emporary\s+[Pp]assword)\b"
+    r"(?:\s+(?:is|are))?\s*[:#–—-]?\s+)"
+    r"(?=[A-Z0-9-]*\d)[A-Z0-9]{3,4}-[A-Z0-9]{3,4}\b"
 )
 
 _OTP_BEFORE_LABEL_RE = re.compile(
-    r"(?i)\b\d{4,8}\b(\s+is\s+(?:your|the)\s+(?:otp|code|pin|passcode"
-    r"|verification|security|one-time|2fa|login|sign-?in))"
+    r"(?i)\b(?:\d{3}[-\s]\d{3}|\d{4,8})\b"
+    r"(\s+is\s+(?:your|the)\s+(?:otp|code|pin|passcode|apple\s+id"
+    r"|confirmation|verification|security|one-time|2fa|login|sign-?in|temporary\s+password))"
 )
 
 _OTP_CONTEXT_RE = re.compile(
-    r"(?i)\b(?:otp|one-time|verification\s+code|security\s+code|passcode"
+    r"(?i)\b(?:otp|one-time|apple\s+id\s+code|confirmation\s+code"
+    r"|verification\s+code|security\s+code|passcode|temporary\s+password"
     r"|2fa|two-factor|login\s+code|sign-?in\s+code|verify\s+your\s+login)\b"
 )
 
@@ -76,11 +98,13 @@ def clamp_int(value, default, lo, hi):
 
 
 def scrub_sensitive(text):
-    """Redact secret/token prefixes and OTP/verification codes from short text."""
+    """Heuristically redact common secret prefixes, query tokens, and OTP codes."""
     if not isinstance(text, str) or not text:
         return ""
     cleaned = _SECRET_RE.sub("(redacted)", text)
+    cleaned = _QUERY_SECRET_RE.sub(r"\1(redacted)", cleaned)
     cleaned = _OTP_LABELLED_RE.sub(r"\1(redacted-code)", cleaned)
+    cleaned = _OTP_ALNUM_LABELLED_RE.sub(r"\1(redacted-code)", cleaned)
     cleaned = _OTP_BEFORE_LABEL_RE.sub(r"(redacted-code)\1", cleaned)
     if _OTP_CONTEXT_RE.search(cleaned):
         cleaned = _OTP_NUMERIC_RE.sub("(redacted-code)", cleaned)

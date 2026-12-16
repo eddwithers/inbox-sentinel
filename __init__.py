@@ -307,7 +307,7 @@ def register(ctx):
             "required": [],
         },
         handler=lambda args: json.dumps(_recent(ctx, args)),
-        description="Read-only rolling log of recent gate-evaluated emails (quiet confirmations, delivered alerts, scam warnings). Metadata and 1-line summary only; never raw bodies or OTP codes.",
+        description="Read-only rolling log of recent gate-evaluated emails (quiet confirmations, delivered alerts, scam warnings). Bounded metadata and 1-line summary only — never raw bodies; common secret prefixes, query tokens, and numeric/hyphenated OTP or verification codes are redacted heuristically (not exhaustively).",
     )
     ctx.register_auxiliary_task(
         GATE_TASK,
@@ -454,7 +454,8 @@ def _parse_accounts(ctx, raw):
 # ---------------------------------------------------------------- modes
 
 _WATCHER_BUNDLE = frozenset({"scamshield", "noisefilter", "senderlearning",
-                             "drafter", "alertshaper", "inboxswitch"})
+                             "drafter", "alertshaper", "inboxswitch",
+                             "quietledger"})
 _READ_ONLY_SCOPES = frozenset({"gmail.readonly"})
 
 
@@ -1660,10 +1661,12 @@ def _ledger_retained(ctx, *, now=None):
                                  max_entries=max_entries)
     if not isinstance(raw, list):
         return []
+    import math as _math
     cutoff = now - ttl_hours * 3600
     valid = [e for e in raw if isinstance(e, dict)
              and isinstance(e.get("ts"), (int, float))
              and not isinstance(e.get("ts"), bool)
+             and _math.isfinite(e["ts"]) and e["ts"] > 0
              and e["ts"] >= cutoff
              and e.get("disposition") in ("quiet", "alerted", "scam_flagged")]
     valid.sort(key=lambda e: float(e["ts"]))

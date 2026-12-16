@@ -29,9 +29,9 @@ def test_custom_mode_honours_toggles(plugin, ctx):
 
 def test_watcher_preset_bundles_core_alerting(plugin, ctx):
     ctx.config["mode"] = "watcher"
-    # Core read-only alerting ON — even against explicit toggles.
+    # Core read-only alerting + quiet log ON — even against explicit toggles.
     for name in ("scamshield", "noisefilter", "senderlearning",
-                 "drafter", "alertshaper", "inboxswitch"):
+                 "drafter", "alertshaper", "inboxswitch", "quietledger"):
         ctx.config[f"module_{name}_enabled"] = False
         assert plugin._module_enabled(ctx, name, _module(plugin, name)), name
     # Platform guards beyond the production watcher contract OFF.
@@ -123,10 +123,11 @@ def test_status_discloses_mode_modules_accounts(plugin, ctx):
     mods = out["modules"]
     assert {"scamshield", "noisefilter", "senderlearning", "attachmentguard",
             "linkguard", "stormshield", "drafter", "alertshaper",
-            "inboxswitch"} <= set(mods)
+            "inboxswitch", "quietledger"} <= set(mods)
     assert all(mods.values())
     ctx.config["mode"] = "watcher"
     out = plugin._status(ctx)
     assert out["mode"] == "watcher"
     assert out["modules"]["linkguard"] is False
     assert out["modules"]["scamshield"] is True
+    assert out["modules"]["quietledger"] is True

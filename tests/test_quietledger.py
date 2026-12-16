@@ -172,6 +172,44 @@ def test_otp_codes_and_secret_tokens_are_redacted(plugin, ctx):
     assert "(redacted)" in entry["reason"]
 
 
+def test_realistic_otp_and_token_formats_are_redacted(plugin, ctx):
+    mod = plugin._modules()["quietledger"]
+    cases = [
+        ("Your Apple ID Code is: 492817. Do not share it.", "492817"),
+        ("Your confirmation code is: 839201", "839201"),
+        ("Your code: 123-456", "123-456"),
+        ("Use temporary password: 938271 to sign in", "938271"),
+        ("Your Slack confirmation code: A8F-92K", "A8F-92K"),
+        ("123-456 is your security code", "123-456"),
+        ("AWS key AKIAIOSFODNN7EXAMPLE leaked", "AKIAIOSFODNN7EXAMPLE"),
+        ("GitLab glpat-abcdefghij1234567890", "glpat-abcdefghij1234567890"),
+        ("JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "eyJhbGci"),
+        ("Magic link https://app.example.test/verify?token=superSecretToken99&next=/home", "superSecretToken99"),
+    ]
+    for sample, secret in cases:
+        scrubbed = mod.scrub_sensitive(sample)
+        assert secret not in scrubbed, f"leaked {secret!r} in {scrubbed!r}"
+    # Benign order/parcel reference without auth-code wording stays intact
+    assert "44219" in mod.scrub_sensitive("Parcel Order #44219 delivered today")
+
+
+def test_inbox_sentinel_test_and_blocked_or_disabled_do_not_pollute_ledger(plugin, ctx):
+    # 1. inbox_sentinel_test dry-run must never write to QuietLedger
+    ctx.llm.structured_result = ParsedBox({"verdict": "NOISE", "summary": "Test mail."})
+    asyncio.run(plugin._test(ctx, {"sender": "a@example.test", "subject": "Dry run", "body": "Hello"}))
+    assert _recent(plugin, ctx)["entries"] == []
+
+    # 2. Learned blocked sender dropped in prefilter stays out of QuietLedger
+    ctx.state.set("learned_blocked_senders", {"spammer@example.test": {"note": "noise"}})
+    asyncio.run(_run(plugin, ctx, mid="m-blocked", sender="spammer@example.test", subject="Blocked"))
+    assert _recent(plugin, ctx)["entries"] == []
+
+    # 3. Disabled multi-account stays out of QuietLedger
+    disabled_acct = {"id": "paused", "label": "Paused", "enabled": False}
+    asyncio.run(_run(plugin, ctx, mid="m-dis", sender="ok@example.test", subject="Paused", account=disabled_acct))
+    assert _recent(plugin, ctx)["entries"] == []
+
+
 def test_quietledger_does_not_leak_identifiers_into_logs(plugin, ctx, caplog):
     caplog.set_level(logging.INFO)
     ctx.llm.structured_result = ParsedBox({

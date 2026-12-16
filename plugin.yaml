@@ -101,11 +101,13 @@ config_schema:
     default: custom
     choices: [watcher, desk_pa, custom]
     description: >-
-      Capability preset over the module toggles. watcher = read-only alerts (scamshield, noisefilter,
-      senderlearning, drafter, alertshaper, inboxswitch on; platform guards
-      off). desk_pa = all shipped modules on (read-only preview, NOT parity
-      with an existing Desk PA; write capabilities are deferred). custom = individual
-      toggles. In preset modes the preset wins over individual toggles.
+      Capability preset over the module toggles. watcher = read-only alerts and
+      quiet log (scamshield, noisefilter, senderlearning, drafter, alertshaper,
+      inboxswitch, quietledger on; the three platform guards — attachmentguard,
+      linkguard, stormshield — off). desk_pa = all shipped modules on (read-only
+      preview, NOT parity with an existing Desk PA; write capabilities are
+      deferred). custom = individual toggles. In preset modes the preset wins
+      over individual toggles.
   client_id:
     type: secret
     env: INBOX_SENTINEL_CLIENT_ID
@@ -281,7 +283,9 @@ config_schema:
       IS-QuietLedger module — records gate-evaluated mail (quiet confirmations,
       delivered alerts, scam warnings) into a bounded rolling ledger in
       profile-scoped state for read-only lookup via inbox_sentinel_recent.
-      Hard IS-NoiseFilter drops stay out; never stores raw bodies or OTP codes
+      Hard IS-NoiseFilter drops stay out; never stores raw bodies, and
+      heuristically redacts common secret prefixes, query tokens, and
+      numeric/hyphenated OTP or verification codes (best-effort, not exhaustive)
   quietledger_max_entries:
     type: int
     default: 100

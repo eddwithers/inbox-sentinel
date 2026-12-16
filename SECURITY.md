@@ -87,10 +87,15 @@ notification renderer against every Unicode or markup edge case.
 No automatic email sending, archive or delete. Unread attachments, empty and
 truncated bodies prevent drafting. Model summaries may still be wrong.
 Configured cloud models receive message text and may incur charges. Hermes state
-retains sender preferences/cursors/counters; notification services retain alerts
-under their policies. Plugin logs omit message subjects, sender addresses and raw
-provider error bodies in the hardened paths. Hermes/provider logging has its own
-policy. There is no plugin telemetry.
+retains sender preferences/cursors/counters; when `IS-QuietLedger` is enabled
+(default), profile-scoped `state.json` also retains bounded recent sender,
+subject, message-ID, and 1-line summary rows (default 100 entries / 48 hours,
+configurable or disabled via `module_quietledger_enabled: false`) accessible to
+tools in that profile, with best-effort heuristic redaction of common secret
+prefixes, URL query tokens, and OTP/verification codes (not exhaustive).
+Notification services retain alerts under their policies. Plugin logs omit
+message subjects, sender addresses and raw provider error bodies in the hardened
+paths. Hermes/provider logging has its own policy. There is no plugin telemetry.
 
 ## IS-ScamShield (scam signals)
 
