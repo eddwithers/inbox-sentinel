@@ -173,18 +173,28 @@ def test_otp_codes_and_secret_tokens_are_redacted(plugin, ctx):
 
 
 def test_realistic_otp_and_token_formats_are_redacted(plugin, ctx):
+    import time as _time
     mod = plugin._modules()["quietledger"]
     cases = [
         ("Your Apple ID Code is: 492817. Do not share it.", "492817"),
         ("Your confirmation code is: 839201", "839201"),
         ("Your code: 123-456", "123-456"),
+        ("Your code:123456", "123456"),
+        ("PIN:1234", "1234"),
+        ('Your code is "492817"', "492817"),
         ("Use temporary password: 938271 to sign in", "938271"),
         ("Your Slack confirmation code: A8F-92K", "A8F-92K"),
+        ("YOUR CONFIRMATION CODE: A8F-92K", "A8F-92K"),
+        ("VERIFICATION CODE: 9B2-4K1", "9B2-4K1"),
         ("123-456 is your security code", "123-456"),
         ("AWS key AKIAIOSFODNN7EXAMPLE leaked", "AKIAIOSFODNN7EXAMPLE"),
+        ("AWS STS ASIAIOSFODNN7EXAMPLE leaked", "ASIAIOSFODNN7EXAMPLE"),
+        ("Stripe sk_live_abcdef1234567890", "sk_live_abcdef"),
         ("GitLab glpat-abcdefghij1234567890", "glpat-abcdefghij1234567890"),
         ("JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "eyJhbGci"),
         ("Magic link https://app.example.test/verify?token=superSecretToken99&next=/home", "superSecretToken99"),
+        ("Reset https://app.example.test/reset?reset_token=resetTok9999&a=1", "resetTok9999"),
+        ("Fragment https://app.example.test/cb#access_token=fragTok8888&type=bearer", "fragTok8888"),
     ]
     for sample, secret in cases:
         scrubbed = mod.scrub_sensitive(sample)
@@ -192,15 +202,21 @@ def test_realistic_otp_and_token_formats_are_redacted(plugin, ctx):
     # Benign order/parcel reference without auth-code wording stays intact
     assert "44219" in mod.scrub_sensitive("Parcel Order #44219 delivered today")
 
+    # Linear-time ReDoS guard on adversarial 50 KB whitespace input
+    hostile = "verification code " + (" " * 50_000) + "is: x"
+    t0 = _time.monotonic()
+    mod.scrub_sensitive(hostile)
+    assert _time.monotonic() - t0 < 0.5
+
 
 def test_inbox_sentinel_test_and_blocked_or_disabled_do_not_pollute_ledger(plugin, ctx):
     # 1. inbox_sentinel_test dry-run must never write to QuietLedger
     ctx.llm.structured_result = ParsedBox({"verdict": "NOISE", "summary": "Test mail."})
-    asyncio.run(plugin._test(ctx, {"sender": "a@example.test", "subject": "Dry run", "body": "Hello"}))
+    asyncio.run(plugin._test(ctx, {"from": "a@example.test", "subject": "Dry run", "body": "Hello"}))
     assert _recent(plugin, ctx)["entries"] == []
 
     # 2. Learned blocked sender dropped in prefilter stays out of QuietLedger
-    ctx.state.set("learned_blocked_senders", {"spammer@example.test": {"note": "noise"}})
+    ctx.state.set("learned_blocked_senders", {"spammer@example.test": 1_700_000_000})
     asyncio.run(_run(plugin, ctx, mid="m-blocked", sender="spammer@example.test", subject="Blocked"))
     assert _recent(plugin, ctx)["entries"] == []
 
