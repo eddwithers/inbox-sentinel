@@ -1,3 +1,5 @@
+> **Status: Archived (December 2026)** — This project was built as a Hermes hackathon submission and is now gracefully retired and no longer actively maintained. The code remains here for reference.
+
 <p align="center"><img src="docs/media/icon.png" width="160" alt="Inbox Sentinel logo" /></p>
 
 # Inbox Sentinel
